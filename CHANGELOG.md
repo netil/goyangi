@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.5.0 (2026-11-29)
+
+### Features
+
+- Topic change question has three choices: **Compact and send** (`/compact`, then the prompt goes to the same session), **Clear and send**, and **Keep and send**. Each sends the prompt on its own, with no retyping
+- If no compaction finishes within 2 minutes after **Compact and send** (nothing to compact, or it failed), the prompt is sent to the same session anyway
+- The topic check starts at a 50k-token context (it started at the 200k fresh-session point, so shorter sessions were never checked). The idle hold still starts at that point
+
 ## v1.4.0 (2026-11-26)
 
 ### Features

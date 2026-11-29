@@ -5,7 +5,7 @@ import {
   addLog, addDiff, lineDelta, addServer, arrowFrame, bar, branchLines, bump, displayWidth, ellipsis, joinLines, usd, logWindow, countTool, describeAgent, emptyTree, ended, fit, flowColumns, flowEnd, flowStart, fmtTok, isBusy, runs, toolClass, turnBegin, turnMark,
   patchLoop, secs, summarize, toolEnd, toolStart, topTools, visibleAgents, who,
   toolErr, noteFail, addToolTime, slowTools, ctxLevel, focusFlow, stepOpen, spawnOrigin, returnTarget, headState,
-  shouldCheckUpdate, updatedVersion, freshDue, FRESH_FULL, idleDue, topicAsk, topicNew, topicSkip, holdMinK, forkText, bgId, forkBrief, forkDone, askLine, deskOf, CHARACTERS, characterOf, look as LOOK, dotRows, dotSvg, dotRgba, pixelTerminal, octantTerminal, termArt, iconKind, REFRESH_ICON, dotScene, flagShapes, flagSvg, parsePeers, parseAgents, appOf, hostTag, parseTabs, findTabs, stick, treeRows, handoffLabel, handoffSid, tabsScript, firefoxCmd, firefoxFocus, BROWSERS, pickBrowsers, isAgent, cmuxTarget, screenState, handoffNote, pullRequest, pullFrom, handoffFrom, sprite, miniSprite, petMood, petPixels, overlay, faceKeep, replayAt, costMark, prop, stations,
+  shouldCheckUpdate, updatedVersion, freshDue, FRESH_FULL, idleDue, topicAsk, topicNew, topicSkip, holdMinK, TOPIC_MIN_K, forkText, bgId, forkBrief, forkDone, askLine, deskOf, CHARACTERS, characterOf, look as LOOK, dotRows, dotSvg, dotRgba, pixelTerminal, octantTerminal, termArt, iconKind, REFRESH_ICON, dotScene, flagShapes, flagSvg, parsePeers, parseAgents, appOf, hostTag, parseTabs, findTabs, stick, treeRows, handoffLabel, handoffSid, tabsScript, firefoxCmd, firefoxFocus, BROWSERS, pickBrowsers, isAgent, cmuxTarget, screenState, handoffNote, pullRequest, pullFrom, handoffFrom, sprite, miniSprite, petMood, petPixels, overlay, faceKeep, replayAt, costMark, prop, stations,
   WINDOW_MS, limitEta, isStalled, cacheDropped, ctxParts, upsertRecord, historySummary, topTurns, sessionSummary, pickKids,
   miniTrack, firstLine, toolResult, addFile, timeStrip, overlaps, archiveTurn, mapTokens, weightBar, timeShares, shareWidths, advise, isKeyLog, brailleSpark, lineGauge, rowCard, wrapLines, resumed, scopeKey,
 } from './state'
@@ -338,6 +338,18 @@ async function clearToFresh($: EngineInterface) {
   await $.clock.after(300, () => quiet($.command.run({ command: 'clear' }).catch(() => update($, freshStage, () => ''))))
 }
 
+// Sends a prompt on the person's behalf and checks that a turn started within 5 seconds (turn.start moves turn.startedAt past this moment).
+// When none did (the session wasn't ready after /clear or /compact, or the send was refused), the prompt goes back into the box and a toast says so,
+// so a chosen "send" never ends with the prompt lost.
+async function deliver($: EngineInterface, text: string) {
+  const at = Date.now()
+  await $.prompt.submit({ text }).catch(() => undefined)
+  await $.clock.after(5000, () => quiet((async () => {
+    if (norm(await read($, tree)).turn.startedAt >= at) return
+    await $.prompt.fill({ text }).catch(() => undefined)
+    $.ui.toast('Goyangi · The prompt was not sent, so it is back in the box. Press Enter to send it')
+  })()))
+}
 // Why to ask before a typed prompt is sent, or undefined to let it through: the prompt cache expired while the person was away
 // (idleDue), or a small model reads the prompt as unrelated to the earlier ones (topicAsk). Either way the whole context would be sent again
 // for a prompt that may not need it. Keep and send turns the topic check off for the rest of the session (topicKept:<session id>), so a
@@ -354,25 +366,39 @@ async function holdWhy($: EngineInterface, text: string): Promise<{ why: string;
   const now = await $.clock.now()
   if (idleDue(lastAt, now, cur.idleAlertMin, k, minK))
     return { why: `Cache expired: ${Math.round((now - lastAt) / 60_000)} min since the last turn, so the prompt cache has expired and sending this prompt here writes ${k}k tokens of context again.`, topic: false }
-  if (!cur.topicCheck || k < minK || topicSkip(text)) return
+  if (!cur.topicCheck || k < TOPIC_MIN_K || topicSkip(text)) return
   if (await $.store.get(`topicKept:${await $.session.id()}`).catch(() => undefined)) return
   const r = await $.model.complete({ model: 'haiku', prompt: topicAsk(t.turns.slice(-3).map(s => s.prompt), text), effort: 'low', maxTokens: 5, timeoutMs: 5000 })
   if (r.isAnswered && topicNew(r.text)) return { why: `Topic change: this prompt looks unrelated to the earlier conversation, and sending it here reads ${k}k tokens of context.`, topic: true }
 }
 // The held prompt's question, asked after the drop so the submit hook isn't held open by the dialog.
+// Compact and send (topic): /compact keeps a summary of the work, and the prompt goes to the same session once the compaction is done (classic.PostCompact).
 // Clear and send (topic): /clear, and the new session gets the prompt as typed (session.start, a fresh record with then and no file).
 // Hand off and send (idle, where the prompt likely goes on with the same work): a fresh session as the panel's button starts it, its note
 // written first, and the new session reads the note and answers the prompt. Writing the note rereads the context once, uncached.
 // Keep and send: the prompt goes here, as a plugin's submit, which holdWhy doesn't check.
 // Dismissed, or a typed Other: the text goes back in the box, and is sent when the box can't take it.
+const COMPACT_SEND = 'Compact and send'
 const CLEAR_SEND = 'Clear and send'
 const HANDOFF_SEND = 'Hand off and send'
 const KEEP_SEND = 'Keep and send'
 async function askHeld($: EngineInterface, text: string, hold: { why: string; topic: boolean }) {
   const q = hold.topic
-    ? `${hold.why} Clear the context and send this prompt in a fresh session?`
+    ? `${hold.why} Compact the context, clear it, or keep it as it is before sending this prompt?`
     : `${hold.why} Write a handoff note and send this prompt in a fresh session that reads it?`
-  const a = await $.ui.ask(q, { header: 'Goyangi', options: [hold.topic ? CLEAR_SEND : HANDOFF_SEND, KEEP_SEND] }).catch(() => undefined)
+  const a = await $.ui.ask(q, { header: 'Goyangi', options: hold.topic ? [COMPACT_SEND, CLEAR_SEND, KEEP_SEND] : [HANDOFF_SEND, KEEP_SEND] }).catch(() => undefined)
+  if (a === COMPACT_SEND) {
+    const key = `compactThen:${await $.session.id()}`
+    await $.store.set(key, { text, at: Date.now() })
+    // PostCompact clears the key when it sends the prompt. A key still there after 2 minutes means no compaction ran (nothing to compact, or it failed),
+    // so the prompt is sent here instead of waiting for some later compaction.
+    await $.clock.after(120_000, () => quiet((async () => {
+      if (!await $.store.get(key).catch(() => undefined)) return
+      await $.store.set(key, null)
+      await deliver($, text)
+    })()))
+    return $.clock.after(300, () => quiet($.command.run({ command: 'compact' }).catch(() => deliver($, text))))
+  }
   if (a === CLEAR_SEND) {
     await $.store.set('fresh', { prev: await $.session.id(), at: Date.now(), then: text })
     return clearToFresh($)
@@ -380,7 +406,7 @@ async function askHeld($: EngineInterface, text: string, hold: { why: string; to
   if (a === HANDOFF_SEND) return startFresh($, false, text)
   if (a === KEEP_SEND) {
     if (hold.topic) await $.store.set(`topicKept:${await $.session.id()}`, true)
-    return $.prompt.submit({ text })
+    return deliver($, text)
   }
   const f = await $.prompt.fill({ text })
   if (!f.isFilled) await $.prompt.submit({ text })
@@ -2899,10 +2925,10 @@ export const register: Register = (on, options) => {
         const text = pending.then
           ? `Continue the work from the previous session. Read the handoff note at ${pending.file} first, then answer the person's message below, which they sent to the previous session. ${back}\n\n${pending.then}`
           : `Continue the work from the previous session. Read the handoff note at ${pending.file} first, then carry on from its next step. ${back}`
-        await $.clock.after(300, () => quiet($.prompt.submit({ text })))
+        await $.clock.after(300, () => quiet(deliver($, text)))
       }
       // A prompt the person chose to clear for (askHeld): sent as typed, with nothing of the previous session
-      if (!pending.file && pending.then && Date.now() - (pending.at ?? 0) < 600_000) await $.clock.after(300, () => quiet($.prompt.submit({ text: pending.then! })))
+      if (!pending.file && pending.then && Date.now() - (pending.at ?? 0) < 600_000) await $.clock.after(300, () => quiet(deliver($, pending.then!)))
     }
     await $.tool.register({
       name: 'browser_tabs',
@@ -3259,7 +3285,16 @@ export const register: Register = (on, options) => {
   // Context compaction finished. Observation only, so it doesn't take part in the compaction.
   on('classic.PostCompact', async ($, e, next) => {
     quiet(set($, t => addLog(turnMark(t, 'c'), Date.now(), who(t, e.agent_id), 'compact', `context compacted (${e.trigger})`, '', true, e.agent_id)))
-    if (!e.agent_id) refreshCtx($)
+    if (!e.agent_id) {
+      refreshCtx($)
+      // The prompt the person chose to compact for (askHeld) goes out now, in this same session
+      const key = `compactThen:${await $.session.id()}`
+      const held = await $.store.get(key).catch(() => undefined) as { text?: string; at?: number } | null | undefined
+      if (held?.text && Date.now() - (held.at ?? 0) < 600_000) {
+        await $.store.set(key, null)
+        await $.clock.after(300, () => quiet(deliver($, held.text!)))
+      }
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 

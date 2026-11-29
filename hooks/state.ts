@@ -732,6 +732,8 @@ export const holdMinK = (freshAtK: number) => (freshAtK > 0 ? freshAtK : HOLD_MI
 export function idleDue(lastAt: number, now: number, idleMin: number, ctxK: number, minK: number): boolean {
   return idleMin > 0 && lastAt > 0 && now - lastAt >= idleMin * 60_000 && ctxK >= minK
 }
+// The topic check starts earlier than the hold: Compact and send makes a switch worth asking about well before a fresh session would.
+export const TOPIC_MIN_K = 50
 // Topic check: a small model reads only the last few prompts (never the transcript) and the new one, and answers YES or NO.
 export function topicAsk(prev: readonly string[], text: string): string {
   const cut = (s: string) => (s.length > 300 ? `${s.slice(0, 300)}…` : s)

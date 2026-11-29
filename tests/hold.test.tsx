@@ -64,6 +64,7 @@ async function setup($: Parameters<TestBody>[0], on: Parameters<TestBody>[1], an
   on('fs.write', ($, e) => { const x = e as { path: string; text: string }; files[x.path] = x.text; return { value: undefined } as never })
   on('fs.read', ($, e) => ({ value: files[(e as { path: string }).path] ?? '' }) as never)
   const commands: string[] = []
+  on('classic.PostCompact', () => ({}) as never)
   on('command.run', ($, e) => { commands.push((e as { command: string }).command); return { text: '' } as never })
   await $.session.start({ cwd: '/x', source: 'startup' } as never)
   await $.turn.start({ text: 'refactor the parser module', turnId: 't1' } as never)
@@ -91,6 +92,43 @@ test('topic hold: Clear and send runs /clear and the new session gets the prompt
   await $.session.start({ cwd: '/x', source: 'clear' } as never)
   await clock.advance(1000)
   expect(sent).toEqual(['write a release note for the website'])
+})
+
+test('topic hold: when the chosen send starts no turn, the prompt goes back in the box with a toast', async ($, on) => {
+  const { clock, sent, filled, submit } = await setup($, on, 'NO', { choice: 'Clear and send' })
+  await submit('write a release note for the website')
+  await $.session.start({ cwd: '/x', source: 'clear' } as never)
+  await clock.advance(1000)
+  expect(sent).toEqual(['write a release note for the website'])
+  expect(filled).toEqual([])
+  await clock.advance(6000)
+  expect(filled).toEqual(['write a release note for the website'])
+})
+
+test('topic hold: Compact and send runs /compact and the prompt goes to the same session after it', async ($, on) => {
+  const { clock, questions, sent, commands, submit } = await setup($, on, 'NO', { choice: 'Compact and send', percent: 8 })
+  expect((await submit('write a release note for the website')).drop).toBeDefined()
+  expect(questions[0]).toContain('Compact')
+  expect(commands).toEqual(['compact'])
+  expect(sent).toEqual([])
+  await $.classic.PostCompact({ trigger: 'manual', compact_summary: 's' } as never)
+  await clock.advance(1000)
+  expect(sent).toEqual(['write a release note for the website'])
+})
+
+test('topic hold: Compact and send sends the prompt anyway when no compaction finishes', async ($, on) => {
+  const { clock, sent, submit } = await setup($, on, 'NO', { choice: 'Compact and send', percent: 8 })
+  await submit('write a release note for the website')
+  await clock.advance(60_000)
+  expect(sent).toEqual([])
+  await clock.advance(61_000)
+  expect(sent).toEqual(['write a release note for the website'])
+})
+
+test('no topic check under 50k tokens', async ($, on) => {
+  const { asked, submit } = await setup($, on, 'NO', { percent: 3 })
+  expect((await submit('write a release note for the website')).drop).toBeUndefined()
+  expect(asked).toEqual([])
 })
 
 test('topic hold: after Keep and send the session is not asked about topics again', async ($, on) => {
@@ -126,7 +164,7 @@ test('no hold: a related prompt, a short one, and a slash command', async ($, on
 })
 
 test('no hold under the fresh-session point, even when idle', async ($, on) => {
-  const { asked, submit } = await setup($, on, 'NO', { idleMin: 61, percent: 15 })
+  const { asked, submit } = await setup($, on, 'NO', { idleMin: 61, percent: 0.4 })
   expect((await submit('write a release note for the website')).drop).toBeUndefined()
   expect(asked).toEqual([])
 })
